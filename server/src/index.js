@@ -12,11 +12,17 @@ import {User,Match,Ball,Prediction,Chat} from './models.js';
 import {build,nextBall,view,bucket} from './game.js';
 import {ask,allowed} from './ai.js';
 
-const {PORT=4000,MONGODB_URI,JWT_SECRET,ADMIN_EMAIL,ADMIN_PASSWORD,CLIENT_ORIGIN='http://localhost:5173',TICK_MS=3000}=process.env;
-if(!MONGODB_URI||!JWT_SECRET){console.error('Set MONGODB_URI and JWT_SECRET in server/.env');process.exit(1);}
-dns.setServers(['1.1.1.1','8.8.8.8']);
+const {PORT=4000,MONGODB_URI,JWT_SECRET,ADMIN_EMAIL,ADMIN_PASSWORD,CLIENT_ORIGIN,TICK_MS=3000,TRUST_PROXY=1,DNS_SERVERS,NODE_ENV,RENDER}=process.env;
+if(!MONGODB_URI||!JWT_SECRET){console.error('Set MONGODB_URI and JWT_SECRET (server/.env locally, Environment tab on Render).');process.exit(1);}
+const production=NODE_ENV==='production'||!!RENDER;
+if(production&&!CLIENT_ORIGIN){console.error('Set CLIENT_ORIGIN to your frontend address, e.g. https://your-app.vercel.app');process.exit(1);}
+// Comma-separated list. A trailing slash would never match the browser's Origin header, so remove it.
+const origins=(CLIENT_ORIGIN||'http://localhost:5173').split(',').map(o=>o.trim().replace(/\/+$/,'')).filter(Boolean);
+// Optional: only for networks whose DNS cannot resolve Atlas "mongodb+srv" addresses.
+if(DNS_SERVERS)dns.setServers(DNS_SERVERS.split(',').map(s=>s.trim()));
 const ID='demo-1';
-await mongoose.connect(MONGODB_URI);
+try{await mongoose.connect(MONGODB_URI,{serverSelectionTimeoutMS:15000});}
+catch(e){console.error('Could not connect to MongoDB. Check MONGODB_URI and Atlas Network Access.',e.name);process.exit(1);}
 await Promise.all([User,Ball,Prediction].map(x=>x.init()));
 if(ADMIN_EMAIL&&ADMIN_PASSWORD?.length>=8&&!await User.exists({email:ADMIN_EMAIL.toLowerCase()}))
   await User.create({name:'Admin',email:ADMIN_EMAIL.toLowerCase(),password:await bcrypt.hash(ADMIN_PASSWORD,12),role:'admin'});
@@ -36,7 +42,13 @@ async function settle(){
 }
 async function tick(){
   const s=build(balls);if(s.done)return null;
-  const b=await Ball.create({...nextBall(s),matchId:ID,round:match.round,seq:balls.length+1});
+  let b;
+  try{b=await Ball.create({...nextBall(s),matchId:ID,round:match.round,seq:balls.length+1});}
+  catch(e){
+    if(e.code!==11000)throw e;
+    // Another instance saved this ball first (e.g. during a redeploy): reload from the database and carry on.
+    match.round=(await Match.findById(ID)).round;balls=await load();return null;
+  }
   balls.push(b.toObject());await settle();
   const m=now();io.emit('ball',{ball:balls.at(-1),match:m});return m;
 }
@@ -47,13 +59,14 @@ async function reset(){
 }
 
 const app=express(),server=http.createServer(app);
-const io=new Server(server,{cors:{origin:CLIENT_ORIGIN}});
+app.set('trust proxy',Number(TRUST_PROXY)); // Render runs behind proxies; rate limits need the real visitor IP
+const io=new Server(server,{cors:{origin:origins}});
 io.on('connection',socket=>socket.on('sync',(q,reply)=>lock(()=>{
   if(typeof reply!=='function')return;
   const after=q?.round===match.round?Number(q.after)||0:0;
   reply({round:match.round,balls:balls.filter(b=>b.seq>after),match:now()});
 })));
-app.use(cors({origin:CLIENT_ORIGIN}),express.json({limit:'10kb'}));
+app.use(cors({origin:origins}),express.json({limit:'10kb'}));
 const h=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 const fail=(res,code,error)=>res.status(code).json({error});
 const limit=(max,ms=60000)=>rateLimit({windowMs:ms,max,message:{error:'Too many requests. Please wait a moment.'}});
@@ -64,7 +77,7 @@ const auth=(optional)=>h(async(req,res,next)=>{
 const admin=(req,res,next)=>req.user.role==='admin'?next():fail(res,403,'Admins only.');
 const session=u=>({token:jwt.sign({id:u.id},JWT_SECRET,{expiresIn:'7d'}),user:{name:u.name,email:u.email,role:u.role}});
 
-app.get('/api/health',(req,res)=>res.json({ok:true,db:mongoose.connection.readyState===1,ai:!!process.env.GEMINI_API_KEY}));
+app.get('/api/health',(req,res)=>{const db=mongoose.connection.readyState===1;res.status(db?200:503).json({ok:db,db,ai:!!process.env.GEMINI_API_KEY,yourIp:req.ip});});
 const authLimit=limit(30,900000);
 app.post('/api/auth/signup',authLimit,h(async(req,res)=>{
   const name=String(req.body.name||'').trim(),email=String(req.body.email||'').trim().toLowerCase(),password=String(req.body.password||'');
@@ -131,4 +144,4 @@ setInterval(()=>lock(async()=>{
   if(!build(balls).done)return void await tick();
   finishedAt||=Date.now();if(Date.now()-finishedAt>60000)await reset();   // new demo match after 1 minute
 }).catch(e=>console.error(e.message)),Number(TICK_MS));
-server.listen(PORT,()=>console.log('API on http://localhost:'+PORT));
+server.listen(PORT,()=>console.log(`API listening on port ${PORT}. Allowed origins: ${origins.join(', ')}`));
