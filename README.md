@@ -38,3 +38,13 @@ Socket.IO: emit `sync {round,after}` for missed balls; listen for `ball` and `ch
 - Win chances are a simple formula (required rate and wickets), not a trained model.
 - News, team support and discussions are still samples.
 - Run a single server instance. Before going public, use HTTPS and set CLIENT_ORIGIN.
+
+## Deploy (Atlas, Render, Vercel)
+**Atlas:** create a free cluster and a database user. Network Access: add Render's outbound IP ranges (service page, Connect, Outbound), or 0.0.0.0/0 if you accept access from any IP with a strong password. Copy the driver connection string and add `/krikbuzz` before the `?`.
+
+**Render (Web Service):** Root Directory `server`, Build `npm ci --omit=dev`, Start `npm start`, Health Check Path `/api/health`.
+Variables: MONGODB_URI, JWT_SECRET, CLIENT_ORIGIN, GEMINI_API_KEY, GEMINI_MODEL, ADMIN_EMAIL, ADMIN_PASSWORD, TRUST_PROXY.
+
+**Vercel:** Root Directory `./`, preset Vite. Variable VITE_API_URL = the Render URL. Redeploy after changing it.
+
+Then set CLIENT_ORIGIN on Render to the Vercel URL.
