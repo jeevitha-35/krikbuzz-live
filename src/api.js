@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {io} from 'socket.io-client';
 import * as demo from './data';
-const BASE=import.meta.env.VITE_API_URL;
+const BASE=(import.meta.env.VITE_API_URL||'').trim().replace(/\/+$/,'');
 export const isDemo=!BASE;
 export const MATCH='/api/matches/demo-1';
 export const socket=isDemo?null:io(BASE);
